@@ -1,0 +1,22 @@
+- name: Use a secret from Ansible Vault
+  hosts: nodes
+  become: true
+  vars_files:
+    - ../secrets.yml
+  tasks:
+    - name: Write a config file that needs the secret
+      ansible.builtin.copy:
+        dest: /etc/demo-app-token.conf
+        mode: "0600"
+        content: |
+          api_token={{ demo_api_token }}
+      no_log: true
+
+    - name: Check the file, without printing the secret
+      ansible.builtin.stat:
+        path: /etc/demo-app-token.conf
+      register: token_file
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "Token file present: {{ token_file.stat.exists }}, permissions {{ token_file.stat.mode }}"
