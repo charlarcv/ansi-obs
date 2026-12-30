@@ -1,0 +1,120 @@
+- name: Install OpenSearch on the monitoring server
+  hosts: monitoring
+  become: true
+  tasks:
+    - name: Install Docker and Docker Compose
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+
+    - name: Keep the memory map setting OpenSearch needs after a reboot
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-opensearch.conf
+        mode: "0644"
+        content: |
+          vm.max_map_count=262144
+
+    - name: Apply the memory map setting now
+      ansible.builtin.command: sysctl -w vm.max_map_count=262144
+      changed_when: false
+
+    - name: Create a folder for the compose file
+      ansible.builtin.file:
+        path: /opt/opensearch
+        state: directory
+        mode: "0755"
+
+    - name: Copy the compose file from the repo
+      ansible.builtin.copy:
+        src: opensearch-compose.yml
+        dest: /opt/opensearch/docker-compose.yml
+        mode: "0644"
+
+    - name: Start OpenSearch and Dashboards as containers
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: /opt/opensearch
+      register: compose_result
+      changed_when: "'Started' in compose_result.stderr or 'Created' in compose_result.stderr"
+
+    - name: Wait until OpenSearch answers on port 9200
+      ansible.builtin.uri:
+        url: http://localhost:9200/_cluster/health
+      register: health
+      until: health.status == 200
+      retries: 30
+      delay: 10
+
+- name: Install Fluent Bit on the nodes
+  hosts: nodes
+  become: true
+  tasks:
+    - name: Install the tool needed to add a package repo
+      ansible.builtin.apt:
+        name: gnupg
+        state: present
+        update_cache: true
+
+    - name: Create the folder for package signing keys
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Download the Fluent Bit signing key
+      ansible.builtin.get_url:
+        url: https://packages.fluentbit.io/fluentbit.key
+        dest: /etc/apt/keyrings/fluentbit.asc
+        mode: "0644"
+
+    - name: Add the Fluent Bit package repo
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/fluentbit.asc] https://packages.fluentbit.io/ubuntu/{{ ansible_distribution_release }} {{ ansible_distribution_release }} main"
+        filename: fluent-bit
+        state: present
+
+    - name: Install Fluent Bit
+      ansible.builtin.apt:
+        name: fluent-bit
+        state: present
+        update_cache: true
+
+    - name: Copy the Fluent Bit config from the repo
+      ansible.builtin.copy:
+        src: fluent-bit.conf
+        dest: /etc/fluent-bit/lab.conf
+        mode: "0644"
+      notify: Restart fluent-bit
+
+    - name: Create the folder for the service override
+      ansible.builtin.file:
+        path: /etc/systemd/system/fluent-bit.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Tell the service to use our config file
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/fluent-bit.service.d/override.conf
+        mode: "0644"
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/opt/fluent-bit/bin/fluent-bit -c /etc/fluent-bit/lab.conf
+      notify: Restart fluent-bit
+
+    - name: Start Fluent Bit now and at every boot
+      ansible.builtin.systemd:
+        name: fluent-bit
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart fluent-bit
+      ansible.builtin.systemd:
+        name: fluent-bit
+        state: restarted
+        daemon_reload: true
