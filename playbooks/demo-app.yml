@@ -1,0 +1,113 @@
+- name: Run a small two-service app with OpenTelemetry auto-instrumentation
+  hosts: nodes
+  become: true
+  vars:
+    stock_delay_ms: 20
+  tasks:
+    - name: Install the Python tools
+      ansible.builtin.apt:
+        name:
+          - python3-venv
+          - python3-pip
+        state: present
+        update_cache: true
+
+    - name: Create the app folder
+      ansible.builtin.file:
+        path: /opt/demo-app
+        state: directory
+        mode: "0755"
+
+    - name: Install the app libraries and OpenTelemetry into a virtual environment
+      ansible.builtin.pip:
+        name:
+          - flask
+          - requests
+          - opentelemetry-distro
+          - opentelemetry-exporter-otlp
+          - opentelemetry-instrumentation-flask
+          - opentelemetry-instrumentation-requests
+        virtualenv: /opt/demo-app/venv
+        virtualenv_command: python3 -m venv
+
+    - name: Copy the two services from the repo
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/opt/demo-app/{{ item }}"
+        mode: "0644"
+      loop:
+        - demo-frontend.py
+        - demo-backend.py
+      notify:
+        - Restart frontend
+        - Restart backend
+
+    - name: Create the frontend service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/demo-frontend.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Demo frontend
+          After=network-online.target
+
+          [Service]
+          Environment=OTEL_SERVICE_NAME=frontend
+          Environment=OTEL_TRACES_EXPORTER=otlp
+          Environment=OTEL_METRICS_EXPORTER=none
+          Environment=OTEL_LOGS_EXPORTER=none
+          Environment=OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+          Environment=OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+          ExecStart=/opt/demo-app/venv/bin/opentelemetry-instrument /opt/demo-app/venv/bin/python /opt/demo-app/demo-frontend.py
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart frontend
+
+    - name: Create the backend service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/demo-backend.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Demo backend
+          After=network-online.target
+
+          [Service]
+          Environment=OTEL_SERVICE_NAME=backend
+          Environment=STOCK_DELAY_MS={{ stock_delay_ms }}
+          Environment=OTEL_TRACES_EXPORTER=otlp
+          Environment=OTEL_METRICS_EXPORTER=none
+          Environment=OTEL_LOGS_EXPORTER=none
+          Environment=OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+          Environment=OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+          ExecStart=/opt/demo-app/venv/bin/opentelemetry-instrument /opt/demo-app/venv/bin/python /opt/demo-app/demo-backend.py
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart backend
+
+    - name: Start both services now and at every boot
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - demo-backend
+        - demo-frontend
+
+  handlers:
+    - name: Restart frontend
+      ansible.builtin.systemd:
+        name: demo-frontend
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart backend
+      ansible.builtin.systemd:
+        name: demo-backend
+        state: restarted
+        daemon_reload: true
