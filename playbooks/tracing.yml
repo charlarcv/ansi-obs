@@ -1,0 +1,65 @@
+- name: Run Jaeger on the monitoring server
+  hosts: monitoring
+  become: true
+  tasks:
+    - name: Create a folder for the compose file
+      ansible.builtin.file:
+        path: /opt/jaeger
+        state: directory
+        mode: "0755"
+
+    - name: Copy the compose file from the repo
+      ansible.builtin.copy:
+        src: jaeger-compose.yml
+        dest: /opt/jaeger/docker-compose.yml
+        mode: "0644"
+
+    - name: Start Jaeger as a container
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: /opt/jaeger
+      register: compose_result
+      changed_when: "'Started' in compose_result.stderr or 'Created' in compose_result.stderr"
+
+    - name: Wait until the Jaeger page answers on port 16686
+      ansible.builtin.uri:
+        url: http://localhost:16686/
+      register: jaeger_page
+      until: jaeger_page.status == 200
+      retries: 20
+      delay: 5
+
+- name: Install the OpenTelemetry Collector on the nodes
+  hosts: nodes
+  become: true
+  vars:
+    otel_version: "0.160.0"
+  tasks:
+    - name: Install the collector package
+      ansible.builtin.apt:
+        deb: "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v{{ otel_version }}/otelcol-contrib_{{ otel_version }}_linux_amd64.deb"
+
+    - name: Copy the collector config from the repo
+      ansible.builtin.copy:
+        src: otel-collector.yml
+        dest: /etc/otelcol-contrib/config.yaml
+        mode: "0644"
+      notify: Restart collector
+
+    - name: Copy the test script from the repo
+      ansible.builtin.copy:
+        src: send-test-trace.sh
+        dest: /usr/local/bin/send-test-trace
+        mode: "0755"
+
+    - name: Start the collector now and at every boot
+      ansible.builtin.systemd:
+        name: otelcol-contrib
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart collector
+      ansible.builtin.systemd:
+        name: otelcol-contrib
+        state: restarted
