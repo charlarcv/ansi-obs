@@ -1,0 +1,105 @@
+- name: Install VictoriaMetrics and vmagent
+  hosts: monitoring
+  become: true
+  vars:
+    vm_version: "v1.110.0"
+    vm_download: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/{{ vm_version }}"
+  tasks:
+    - name: Create a user for VictoriaMetrics
+      ansible.builtin.user:
+        name: victoriametrics
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the data and config folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: victoriametrics
+        group: victoriametrics
+        mode: "0755"
+      loop:
+        - /var/lib/victoria-metrics
+        - /var/lib/vmagent
+        - /etc/vmagent
+
+    - name: Download and unpack VictoriaMetrics
+      ansible.builtin.unarchive:
+        src: "{{ vm_download }}/victoria-metrics-linux-amd64-{{ vm_version }}.tar.gz"
+        dest: /usr/local/bin
+        remote_src: true
+        creates: /usr/local/bin/victoria-metrics-prod
+
+    - name: Download and unpack vmagent and the other tools
+      ansible.builtin.unarchive:
+        src: "{{ vm_download }}/vmutils-linux-amd64-{{ vm_version }}.tar.gz"
+        dest: /usr/local/bin
+        remote_src: true
+        creates: /usr/local/bin/vmagent-prod
+
+    - name: Copy the scrape config from the repo
+      ansible.builtin.copy:
+        src: vmagent-scrape.yml
+        dest: /etc/vmagent/scrape.yml
+        mode: "0644"
+      notify: Restart vmagent
+
+    - name: Create the VictoriaMetrics service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/victoriametrics.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=VictoriaMetrics
+          After=network-online.target
+
+          [Service]
+          User=victoriametrics
+          ExecStart=/usr/local/bin/victoria-metrics-prod -storageDataPath=/var/lib/victoria-metrics -retentionPeriod=1 -httpListenAddr=:8428
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart victoriametrics
+
+    - name: Create the vmagent service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/vmagent.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=vmagent
+          After=network-online.target victoriametrics.service
+
+          [Service]
+          User=victoriametrics
+          ExecStart=/usr/local/bin/vmagent-prod -promscrape.config=/etc/vmagent/scrape.yml -remoteWrite.url=http://localhost:8428/api/v1/write -remoteWrite.tmpDataPath=/var/lib/vmagent -httpListenAddr=:8429
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart vmagent
+
+    - name: Start both services now and at every boot
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - victoriametrics
+        - vmagent
+
+  handlers:
+    - name: Restart victoriametrics
+      ansible.builtin.systemd:
+        name: victoriametrics
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart vmagent
+      ansible.builtin.systemd:
+        name: vmagent
+        state: restarted
+        daemon_reload: true
