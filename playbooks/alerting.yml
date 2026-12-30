@@ -1,0 +1,121 @@
+- name: Install vmalert and Alertmanager
+  hosts: monitoring
+  become: true
+  vars:
+    alertmanager_version: "0.27.0"
+    alertmanager_folder: "alertmanager-{{ alertmanager_version }}.linux-amd64"
+  tasks:
+    - name: Create a user for Alertmanager
+      ansible.builtin.user:
+        name: alertmanager
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the config folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/vmalert/rules
+        - /etc/alertmanager
+
+    - name: Create the Alertmanager data folder
+      ansible.builtin.file:
+        path: /var/lib/alertmanager
+        state: directory
+        owner: alertmanager
+        group: alertmanager
+        mode: "0755"
+
+    - name: Download and unpack Alertmanager
+      ansible.builtin.unarchive:
+        src: "https://github.com/prometheus/alertmanager/releases/download/v{{ alertmanager_version }}/{{ alertmanager_folder }}.tar.gz"
+        dest: /tmp
+        remote_src: true
+        creates: "/tmp/{{ alertmanager_folder }}/alertmanager"
+
+    - name: Copy alertmanager and amtool into place
+      ansible.builtin.copy:
+        src: "/tmp/{{ alertmanager_folder }}/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        remote_src: true
+        mode: "0755"
+      loop:
+        - alertmanager
+        - amtool
+      notify: Restart alertmanager
+
+    - name: Copy the Alertmanager config from the repo
+      ansible.builtin.copy:
+        src: alertmanager.yml
+        dest: /etc/alertmanager/alertmanager.yml
+        mode: "0644"
+      notify: Restart alertmanager
+
+    - name: Copy the alert rules from the repo
+      ansible.builtin.copy:
+        src: alert-rules.yml
+        dest: /etc/vmalert/rules/alert-rules.yml
+        mode: "0644"
+      notify: Restart vmalert
+
+    - name: Create the Alertmanager service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/alertmanager.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Alertmanager
+          After=network-online.target
+
+          [Service]
+          User=alertmanager
+          ExecStart=/usr/local/bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/var/lib/alertmanager --web.listen-address=:9093 --cluster.listen-address=
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart alertmanager
+
+    - name: Create the vmalert service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/vmalert.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=vmalert
+          After=network-online.target victoriametrics.service alertmanager.service
+
+          [Service]
+          User=victoriametrics
+          ExecStart=/usr/local/bin/vmalert-prod -rule=/etc/vmalert/rules/*.yml -datasource.url=http://localhost:8428 -notifier.url=http://localhost:9093 -remoteWrite.url=http://localhost:8428 -remoteRead.url=http://localhost:8428 -evaluationInterval=15s -httpListenAddr=:8880
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart vmalert
+
+    - name: Start both services now and at every boot
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - alertmanager
+        - vmalert
+
+  handlers:
+    - name: Restart alertmanager
+      ansible.builtin.systemd:
+        name: alertmanager
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart vmalert
+      ansible.builtin.systemd:
+        name: vmalert
+        state: restarted
+        daemon_reload: true
