@@ -1,0 +1,12 @@
+---
+# Same playbook for dev and prod. Only the inventory changes.
+- name: Install Dynatrace OneAgent
+  hosts: linux_hosts
+  become: true
+  serial: 10                    # 10 machines at a time
+  vars_files:
+    - ../vault.yml              # encrypted file, holds oneagent_paas_token
+  tasks:
+    - name: Deploy OneAgent with the Dynatrace role
+      ansible.builtin.import_role:
+        name: dynatrace.oneagent.oneagent
