@@ -1,0 +1,6 @@
+---
+# 1. Copy this file to vault.yml
+# 2. Put the real token in it
+# 3. Encrypt it:   ansible-vault encrypt vault.yml
+# Never commit a real token that is not encrypted.
+oneagent_paas_token: "PUT-TOKEN-HERE-THEN-ENCRYPT"
