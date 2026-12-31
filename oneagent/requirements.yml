@@ -1,0 +1,6 @@
+---
+# The vendor role comes from Ansible Galaxy. Install it on the control node with:
+#   ansible-galaxy collection install -r requirements.yml
+# In production, pin a version here so every run uses the same one.
+collections:
+  - name: dynatrace.oneagent
