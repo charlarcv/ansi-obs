@@ -1,0 +1,5 @@
+---
+# Settings for the dev machines only.
+oneagent_environment_url: "https://DEV-ENV-ID.live.dynatrace.com"
+oneagent_install_args:
+  - --set-host-group=linux-dev
